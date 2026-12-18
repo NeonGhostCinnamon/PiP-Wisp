@@ -1,0 +1,17 @@
+# Build outputs
+build/
+dist/
+__pycache__/
+*.pyc
+
+# Local backups of older versions
+previous/
+
+# Installer build work (created by installer\build-installer.ps1)
+installer/build/
+
+# Editor and OS files
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
