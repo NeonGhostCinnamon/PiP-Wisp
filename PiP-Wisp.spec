@@ -1,11 +1,11 @@
-﻿# -*- mode: python ; coding: utf-8 -*-
+# -*- mode: python ; coding: utf-8 -*-
 
 
 a = Analysis(
     ['pip_window.py'],
     pathex=[],
     binaries=[],
-    datas=[('Nunito-Black.ttf', '.'), ('icon-64.png', '.'), ('icon-256.png', '.'), ('site-icon.png', '.')],
+    datas=[('Nunito-Black.ttf', '.'), ('icon-64.png', '.'), ('icon-256.png', '.'), ('site-icon.png', '.'), ('tray-icon.png', '.'), ('PiP-Wisp.ico', '.')],
     hiddenimports=['pystray._win32'],
     hookspath=[],
     hooksconfig={},

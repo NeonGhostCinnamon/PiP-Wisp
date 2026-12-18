@@ -193,6 +193,7 @@ GWL_EXSTYLE = -20
 WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_TOOLWINDOW = 0x00000080
+SW_MINIMIZE = 6
 WS_EX_APPWINDOW = 0x00040000
 LWA_ALPHA = 0x2
 MOUSEEVENTF_LEFTDOWN = 0x0002
@@ -627,7 +628,7 @@ class Card(tk.Frame):
         self.body = tk.Frame(self, bg=CARD_BG)
         self.body.pack(fill="x", padx=CARD_PAD, pady=CARD_PAD)
         if title:
-            tk.Label(self.body, text=title.upper(), font=SECTION, fg=TEXT_DIM, bg=CARD_BG,
+            tk.Label(self.body, text=title.upper(), font=SECTION, fg=PINK, bg=CARD_BG,
                      anchor="w").pack(fill="x", pady=(0, 10))
         self.bind("<Configure>", self._draw)
 
@@ -712,6 +713,25 @@ class Title(tk.Canvas):
         self.create_text(0, cy, text=first, anchor="w", fill=TEXT, font=self.font)
         x = tkfont.Font(font=self.font).measure(first)
         self.create_text(x, cy, text="Wisp", anchor="w", fill=PINK, font=self.font)
+
+
+class ChevronButton(tk.Canvas):
+    """Title-bar button with a down-chevron: hides the panel to the tray. It lights up on hover."""
+
+    def __init__(self, parent, command):
+        super().__init__(parent, width=46, height=36, bg=BAR_BG, highlightthickness=0, bd=0, cursor="hand2")
+        self.command = command
+        self._draw(False)
+        self.bind("<Enter>", lambda e: self._draw(True))
+        self.bind("<Leave>", lambda e: self._draw(False))
+        self.bind("<ButtonRelease-1>", lambda e: self.command())
+
+    def _draw(self, hot):
+        self.delete("all")
+        self.config(bg=BTN_HOVER if hot else BAR_BG)
+        cx, cy = 23, 18
+        self.create_line(cx - 6, cy - 3, cx, cy + 3, cx + 6, cy - 3, fill=TEXT if hot else TEXT_MUTED,
+                         width=2, capstyle="round", joinstyle="round")
 
 
 def entry(parent, var, width):
@@ -1559,7 +1579,7 @@ class PipWindow:
         self._build_titlebar()
         self._build_ui()
         self.root.geometry("+120+120")
-        self._hide_from_taskbar()
+        self._show_on_taskbar()
         self._start_tray()
         self.root.after(100, self._poll_tray)
         self.root.after(500, self.watch)
@@ -1574,17 +1594,21 @@ class PipWindow:
         if os.path.exists(small):
             self.brand_img = tk.PhotoImage(file=small)
 
-    def _hide_from_taskbar(self):
-        """No taskbar button for the panel: it lives in the tray."""
+    def _show_on_taskbar(self):
+        """The panel gets its own taskbar button while it is open, and the app icon on it."""
         self.root.update()
         try:
             hwnd = top_level_hwnd(self.root.winfo_id())
             ex = user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
-            ex = (ex | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW
+            ex = (ex | WS_EX_APPWINDOW) & ~WS_EX_TOOLWINDOW
             user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex)
             self.root.withdraw()                  # Windows applies the style on the next show
             self.root.deiconify()
         except Exception:
+            pass
+        try:
+            self.root.iconbitmap(resource_path("PiP-Wisp.ico"))
+        except tk.TclError:
             pass
 
     # ----------------------------------------------------------- panel layout
@@ -1640,7 +1664,8 @@ class PipWindow:
         title = tk.Label(self.titlebar, text="PiP-Wisp", font=UI_BOLD, fg=TEXT_MUTED, bg=BAR_BG)
         title.pack(side="left", padx=12)
         CaptionButton(self.titlebar, "\u2715", self.on_close_request, BAD, "#FFFFFF").pack(side="right", fill="y")
-        CaptionButton(self.titlebar, "\u2013", self.minimise_panel, BTN_HOVER, TEXT).pack(side="right", fill="y")
+        CaptionButton(self.titlebar, "\u2013", self.minimise_to_taskbar, BTN_HOVER, TEXT).pack(side="right", fill="y")
+        ChevronButton(self.titlebar, self.minimise_panel).pack(side="right", fill="y")
         for w in (self.titlebar, title):
             w.bind("<ButtonPress-1>", self._bar_press)
             w.bind("<B1-Motion>", self._bar_drag)
@@ -1652,8 +1677,13 @@ class PipWindow:
         ox, oy = self._bar_off
         self.root.geometry(f"+{e.x_root - ox}+{e.y_root - oy}")
 
+    def minimise_to_taskbar(self):
+        """The "–" button: minimise to the taskbar, like any other program. Click its button to bring it back."""
+        hwnd = top_level_hwnd(self.root.winfo_id())
+        user32.ShowWindow(hwnd, SW_MINIMIZE)
+
     def minimise_panel(self):
-        """Minimise sends the panel to the tray. Without a tray icon there is nowhere to bring it back from, so it stays."""
+        """The "↓" button: hide the panel to the tray. Without a tray icon there is nowhere to bring it back from, so it stays."""
         if self.tray:
             self.hide_panel()
 
@@ -2108,6 +2138,7 @@ class PipWindow:
         self.root.deiconify()
         self.root.lift()
         self.root.focus_force()
+        self._show_on_taskbar()
         self._build_ui()
 
     def hide_panel(self):
@@ -2130,7 +2161,9 @@ class PipWindow:
         """Notification-area icon: click it to open the panel, right-click for the menu."""
         if pystray is None:
             return
-        icon_path = resource_path("icon-256.png")
+        icon_path = resource_path("tray-icon.png")
+        if not os.path.exists(icon_path):
+            icon_path = resource_path("icon-256.png")
         if not os.path.exists(icon_path):
             icon_path = resource_path("icon-64.png")
         if not os.path.exists(icon_path):
