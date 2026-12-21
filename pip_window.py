@@ -33,9 +33,13 @@ import math
 import os
 import queue
 import random
+import shutil
+import subprocess
 import sys
+import tempfile
 import threading
 import time
+import urllib.request
 import webbrowser
 from ctypes import wintypes
 import tkinter as tk
@@ -52,6 +56,16 @@ except ImportError:
 VERSION = "2.1"
 WEBSITE_URL = "https://will-o-cinnamon.com"
 GITHUB_URL = "https://github.com/NeonGhostCinnamon/PiP-Wisp"
+UPDATE_API = "https://api.github.com/repos/NeonGhostCinnamon/PiP-Wisp/releases/latest"
+
+
+def version_tuple(text):
+    """'v2.10.1' -> (2, 10, 1), so 2.10 is newer than 2.9."""
+    parts = []
+    for part in text.lstrip("vV").split("."):
+        digits = "".join(ch for ch in part if ch.isdigit())
+        parts.append(int(digits or 0))
+    return tuple(parts)
 
 # ---------------------------------------------------------------- settings
 
@@ -882,6 +896,50 @@ class StyledMenu:
             self.top.destroy()
 
 
+class Tooltip:
+    """Small hint that appears under a control after a short pause, and goes when the pointer leaves or it is clicked."""
+
+    DELAY = 600   # milliseconds
+
+    def __init__(self, widget, text):
+        self.widget = widget
+        self.text = text
+        self.job = None
+        self.top = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress-1>", self._hide, add="+")
+
+    def _schedule(self, e=None):
+        self._cancel()
+        self.job = self.widget.after(self.DELAY, self._show)
+
+    def _cancel(self):
+        if self.job is not None:
+            self.widget.after_cancel(self.job)
+            self.job = None
+
+    def _show(self):
+        self.job = None
+        if not self.widget.winfo_exists():
+            return
+        self.top = tk.Toplevel(self.widget)
+        self.top.overrideredirect(True)
+        self.top.attributes("-topmost", True)
+        self.top.configure(bg=BORDER)
+        tk.Label(self.top, text=self.text, font=SMALL, fg=TEXT, bg=CARD_BG,
+                 padx=8, pady=4).pack(padx=1, pady=1)
+        x = self.widget.winfo_rootx()
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+        self.top.geometry(f"+{x}+{y}")
+
+    def _hide(self, e=None):
+        self._cancel()
+        if self.top is not None:
+            self.top.destroy()
+            self.top = None
+
+
 class CaptionButton(tk.Label):
     """Minimise / close button for the panel's own title bar. It lights up on hover."""
 
@@ -941,6 +999,57 @@ class ExitDialog:
         self.top.destroy()
 
     def _cancel(self):
+        self.result = False
+        self.top.destroy()
+
+
+class UpdateDialog:
+    """'Update available' box, styled like the Exit box. Later is the default."""
+
+    def __init__(self, parent, version):
+        self.result = False          # True only when the user chooses Update now
+
+        top = tk.Toplevel(parent)
+        self.top = top
+        top.title("Update available")
+        top.configure(bg=BG)
+        top.resizable(False, False)
+        top.transient(parent)
+        top.attributes("-topmost", True)
+        top.protocol("WM_DELETE_WINDOW", self._later)
+        top.bind("<Escape>", lambda e: self._later())
+
+        body = tk.Frame(top, bg=BG)
+        body.pack(fill="both", expand=True, padx=22, pady=18)
+        tk.Label(body, text="Update available", font=HEAD_SMALL, fg=TEXT, bg=BG,
+                 anchor="w").pack(fill="x")
+        tk.Label(body, text=f"PiP-Wisp {version} is ready. You have v{VERSION}.",
+                 font=UI, fg=TEXT_MUTED, bg=BG, anchor="w", justify="left",
+                 wraplength=330).pack(fill="x", pady=(6, 4))
+        tk.Label(body, text="It will download, then PiP-Wisp closes and reopens with the new version.",
+                 font=UI, fg=TEXT_MUTED, bg=BG, anchor="w", justify="left",
+                 wraplength=330).pack(fill="x", pady=(0, 16))
+
+        row = tk.Frame(body, bg=BG)
+        row.pack(fill="x")
+        Button(row, "Update now", self._update, primary=True, bg=BG, width=130).pack(side="right")
+        Button(row, "Later", self._later, bg=BG, width=110).pack(side="right", padx=(0, 8))
+
+        top.update_idletasks()
+        dark_titlebar(top, BAR_BG)
+        w, h = top.winfo_reqwidth(), top.winfo_reqheight()
+        x = parent.winfo_rootx() + (parent.winfo_width() - w) // 2
+        y = parent.winfo_rooty() + (parent.winfo_height() - h) // 2
+        top.geometry(f"+{max(0, x)}+{max(0, y)}")
+        top.grab_set()
+        top.focus_force()
+        top.wait_window()
+
+    def _update(self):
+        self.result = True
+        self.top.destroy()
+
+    def _later(self):
         self.result = False
         self.top.destroy()
 
@@ -1550,7 +1659,6 @@ class PipWindow:
         self.root.resizable(False, False)
         self.root.attributes("-topmost", True)
         self.root.bind("<Escape>", lambda e: self.active and self.active.end_crop())
-        self.root.bind("<Unmap>", self._on_unmap)
         self.root.protocol("WM_DELETE_WINDOW", self.on_close_request)
         self.brand_img = None
         self.panel = None
@@ -1583,6 +1691,7 @@ class PipWindow:
         self._start_tray()
         self.root.after(100, self._poll_tray)
         self.root.after(500, self.watch)
+        threading.Thread(target=self._check_for_update, daemon=True).start()
         if (self.settings.get("start_hidden") or "--tray" in sys.argv) and self.tray:
             self.root.withdraw()
 
@@ -1663,9 +1772,15 @@ class PipWindow:
         self.titlebar.pack_propagate(False)
         title = tk.Label(self.titlebar, text="PiP-Wisp", font=UI_BOLD, fg=TEXT_MUTED, bg=BAR_BG)
         title.pack(side="left", padx=12)
-        CaptionButton(self.titlebar, "\u2715", self.on_close_request, BAD, "#FFFFFF").pack(side="right", fill="y")
-        CaptionButton(self.titlebar, "\u2013", self.minimise_to_taskbar, BTN_HOVER, TEXT).pack(side="right", fill="y")
-        ChevronButton(self.titlebar, self.minimise_panel).pack(side="right", fill="y")
+        close = CaptionButton(self.titlebar, "\u2715", self.on_close_request, BAD, "#FFFFFF")
+        close.pack(side="right", fill="y")
+        Tooltip(close, "Exit PiP-Wisp")
+        dash = CaptionButton(self.titlebar, "\u2013", self.minimise_to_taskbar, BTN_HOVER, TEXT)
+        dash.pack(side="right", fill="y")
+        Tooltip(dash, "Minimise to taskbar")
+        chevron = ChevronButton(self.titlebar, self.minimise_panel)
+        chevron.pack(side="right", fill="y")
+        Tooltip(chevron, "Minimise to tray")
         for w in (self.titlebar, title):
             w.bind("<ButtonPress-1>", self._bar_press)
             w.bind("<B1-Motion>", self._bar_drag)
@@ -1692,6 +1807,13 @@ class PipWindow:
         links.pack(fill="x", pady=(14, 0))
         inner = tk.Frame(links, bg=BG)
         inner.pack()
+        update = tk.Label(inner, text="Check for updates", font=SMALL, fg=TEXT_MUTED, bg=BG, cursor="hand2")
+        update.bind("<Enter>", lambda e: update.config(fg=PINK))
+        update.bind("<Leave>", lambda e: update.config(fg=TEXT_MUTED))
+        update.bind("<Button-1>", lambda e: self.check_for_updates())
+        update.pack(side="left")
+        Tooltip(update, "Look for a newer version on GitHub")
+        tk.Label(inner, text="\u00b7", font=SMALL, fg=TEXT_DIM, bg=BG).pack(side="left", padx=8)
         link_button(inner, "GitHub", GITHUB_URL).pack(side="left")
         tk.Label(inner, text="\u00b7", font=SMALL, fg=TEXT_DIM, bg=BG).pack(side="left", padx=8)
         link_button(inner, "will-o-cinnamon.com", WEBSITE_URL).pack(side="left")
@@ -2129,11 +2251,6 @@ class PipWindow:
             pip.watch()
         self.root.after(500, self.watch)
 
-    def _on_unmap(self, e):
-        """Minimise sends the panel to the tray, instead of leaving a taskbar button."""
-        if e.widget is self.root and self.root.state() == "iconic" and self.tray:
-            self.root.after_idle(self.hide_panel)
-
     def show_panel(self):
         self.root.deiconify()
         self.root.lift()
@@ -2210,6 +2327,47 @@ class PipWindow:
             self.tray.stop()
             self.tray = None
         self.root.destroy()
+
+    def check_for_updates(self):
+        """The Check for updates link: looks now and says so when there is nothing new."""
+        self.status.set("Checking for updates...", False)
+        threading.Thread(target=self._check_for_update, kwargs={"manual": True}, daemon=True).start()
+
+    def _check_for_update(self, manual=False):
+        """Runs on a background thread. At startup it stays quiet unless there is an update.
+        When asked from the panel it also reports that you are up to date, or that GitHub can't be reached."""
+        try:
+            req = urllib.request.Request(UPDATE_API, headers={"Accept": "application/vnd.github+json",
+                                                              "User-Agent": "PiP-Wisp"})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                release = json.loads(resp.read().decode("utf-8"))
+            latest = release.get("tag_name", "")
+            setup = next((a.get("browser_download_url") for a in release.get("assets", [])
+                          if a.get("name") == "PiP-Wisp-Setup.exe"), None)
+            if setup and version_tuple(latest) > version_tuple(VERSION):
+                self._cmds.put(lambda: self._offer_update(latest, setup))
+            elif manual:
+                self._cmds.put(lambda: self.status.set(f"You have the latest version (v{VERSION})", True))
+        except Exception:
+            if manual:
+                self._cmds.put(lambda: self.status.set("Couldn't reach GitHub to check for updates", False))
+
+    def _offer_update(self, version, url):
+        """Runs on the Tk thread. Nothing changes unless the person says yes."""
+        if UpdateDialog(self.root, version).result:
+            self._install_update(url)
+
+    def _install_update(self, url):
+        path = os.path.join(tempfile.gettempdir(), "PiP-Wisp-Setup.exe")
+        try:
+            with urllib.request.urlopen(url, timeout=60) as resp, open(path, "wb") as out:
+                shutil.copyfileobj(resp, out)
+        except Exception:
+            messagebox.showerror("Update failed", "Could not download the update. Check your internet connection and try again.",
+                                 parent=self.root)
+            return
+        subprocess.Popen([path])
+        self.close()
 
     def run(self):
         self.root.mainloop()

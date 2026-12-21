@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $source = $PSScriptRoot
 $dest = Join-Path $env:LOCALAPPDATA 'PiP-Wisp'
 $exe = Join-Path $dest 'PiP-Wisp.exe'
-$version = '2.0.0'
+$version = '2.1'
 
 # Close a running copy so its files can be replaced.
 Get-Process -Name 'PiP-Wisp' -ErrorAction SilentlyContinue | Stop-Process -Force
